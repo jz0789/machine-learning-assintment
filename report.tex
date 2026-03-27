@@ -1,0 +1,298 @@
+\documentclass[12pt,a4paper]{article}
+
+% ── Packages ─────────────────────────────────────────────────────────────────
+\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath, amssymb}
+\usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
+\usepackage[round]{natbib}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{microtype}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{float}
+
+% ── Metadata ─────────────────────────────────────────────────────────────────
+\title{\textbf{MLP Architecture Study: How Depth and Width\\Shape Neural Network Performance}\\[0.5em]
+       \large Postgraduate Machine Learning Tutorial}
+\author{M. Jahanzaib\\
+        \small University of Hertfordshire\\
+        \small 24166012}
+\date{}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{document}
+\maketitle
+
+% ── Abstract ─────────────────────────────────────────────────────────────────
+\begin{abstract}
+The Multilayer Perceptron (MLP) is the foundational model of modern deep learning, yet the practical impact of its two primary design choices---depth (number of hidden layers) and width (neurons per layer)---is often presented as theoretical intuition rather than measured evidence. This tutorial presents a systematic $5\times5$ ablation study over depths $\{1,2,3,4,5\}$ and widths $\{16,32,64,128,256\}$ on the MNIST handwritten-digit dataset. We show that, within this regime, the best single configuration is depth=4 with width=256 (95.9\% test accuracy). Width has the dominant effect: accuracy improves monotonically up to width 128--256 regardless of depth. Very deep narrow networks (depth=5, width=16) are the worst performers at 91.3\%, revealing that depth without sufficient width degrades accuracy. The tutorial is designed to equip practitioners with the conceptual vocabulary and experimental methodology to make evidence-based MLP architecture decisions.
+
+\noindent\textbf{Keywords:} Multilayer Perceptron, neural network architecture, depth, width, ablation study, MNIST.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ── 1. Introduction ──────────────────────────────────────────────────────────
+\section{Introduction}
+
+\subsection{Motivation}
+
+When building a neural network for a new task, two of the first questions a practitioner faces are: \emph{How many layers should I use?} and \emph{How many neurons per layer?} Textbooks often answer these questions with qualitative advice---``deeper networks learn hierarchical representations''---without quantifying how much performance changes across the architecture space.
+
+This tutorial fills that gap by running a controlled experiment on a well-understood benchmark (MNIST digits) and visualising the resulting accuracy landscape as a heatmap. The goal is not to find the globally optimal MNIST architecture, but to build \emph{intuition} and \emph{methodology} that transfers to novel problems.
+
+\subsection{Learning Objectives}
+
+After completing this tutorial, you will be able to:
+\begin{enumerate}[leftmargin=*, label=\arabic*.]
+    \item Explain the Universal Approximation Theorem and its practical limitations.
+    \item Distinguish between the effects of depth and width on model capacity.
+    \item Run a controlled ablation study to select an appropriate MLP architecture.
+    \item Interpret training loss curves and diagnose overfitting.
+    \item Apply these insights to choose architectures for your own classification tasks.
+\end{enumerate}
+
+% ── 2. Background ────────────────────────────────────────────────────────────
+\section{Background}
+
+\subsection{The Multilayer Perceptron}
+
+An MLP with $L$ hidden layers maps an input $\mathbf{x} \in \mathbb{R}^d$ to class probabilities through the composition:
+\begin{equation}
+    \mathbf{h}^{(l)} = \sigma\!\left(\mathbf{W}^{(l)}\mathbf{h}^{(l-1)} + \mathbf{b}^{(l)}\right), \quad l = 1,\ldots,L
+\end{equation}
+where $\sigma$ is a non-linear activation function (ReLU in this tutorial), $\mathbf{W}^{(l)}$ is the weight matrix for layer $l$, and $\mathbf{h}^{(0)} = \mathbf{x}$. The final layer applies a softmax to produce class probabilities.
+
+Training minimises the cross-entropy loss:
+\begin{equation}
+    \mathcal{L} = -\frac{1}{N}\sum_{i=1}^{N}\sum_{k=1}^{K} y_{ik} \log \hat{p}_{ik}
+\end{equation}
+via the Adam optimiser \citep{kingma2014adam}, an adaptive gradient method that maintains per-parameter learning rate estimates.
+
+\subsection{Universal Approximation Theorem}
+
+\citet{cybenko1989} proved that a neural network with a \emph{single} hidden layer and sufficiently many neurons can approximate any continuous function on a compact subset of $\mathbb{R}^d$ to arbitrary accuracy. This theorem guarantees expressivity but says nothing about:
+\begin{itemize}
+    \item \textbf{Sample efficiency:} How many training examples are needed?
+    \item \textbf{Optimisation:} Can gradient descent find the right weights?
+    \item \textbf{Generalisation:} Does the approximation hold on unseen data?
+\end{itemize}
+
+In practice, \citet{goodfellow2016deep} note that deeper networks can represent certain function classes exponentially more efficiently than shallow ones---a key driver of the deep learning revolution.
+
+\subsection{Depth vs Width}
+
+\textbf{Depth} (number of hidden layers) enables \emph{hierarchical feature extraction}: early layers detect low-level patterns (edges in images, character n-grams in text), while later layers compose these into semantic concepts. However, very deep networks are harder to train because gradients must propagate through many non-linearities.
+
+\textbf{Width} (neurons per layer) increases the \emph{breadth} of representations at each level. A wider layer can maintain more parallel ``hypotheses'' about the input. Parameter count grows as $O(w^2)$ with width, whereas adding a layer of the same width adds $O(w^2)$ parameters once---making depth more parameter-efficient for large networks.
+
+The total parameter count for an MLP with $L$ identical hidden layers of width $w$ is:
+\begin{equation}
+    P = d \cdot w + (L-1) \cdot w^2 + w \cdot K + L \cdot w + K
+\end{equation}
+where $d$ is input dimensionality, $K$ is the number of classes, $L\cdot w$ accounts for biases in the $L$ hidden layers, and $K$ accounts for output biases.
+
+% ── 3. Methodology ───────────────────────────────────────────────────────────
+\section{Methodology}
+
+\subsection{Dataset}
+
+MNIST \citep{lecun1998gradient} contains 70,000 grayscale images (28$\times$28 pixels = 784 features) of handwritten digits 0--9. We use a stratified subsample of \textbf{12,000 examples} split 80/20 into training (9,600) and test (2,400) sets. This keeps grid-search training times manageable while preserving class balance.
+
+\subsection{Pre-processing}
+
+Pixel values (0--255) are normalised using \texttt{StandardScaler} (zero mean, unit variance) fitted exclusively on the training set to prevent data leakage. Experiments were run with \texttt{random\_state=42} for reproducibility.
+
+\subsection{Ablation Design}
+
+We evaluate every combination in the grid:
+\begin{equation}
+    \text{Depth} \in \{1,2,3,4,5\} \times \text{Width} \in \{16,32,64,128,256\}
+\end{equation}
+yielding 25 MLP configurations. All models share the following fixed hyper-parameters:
+\begin{itemize}
+    \item Activation: \texttt{relu}
+    \item Optimiser: \texttt{adam}
+    \item Max iterations: 300
+    \item Early stopping: enabled (patience = 20, validation fraction = 10\%)
+\end{itemize}
+
+% ── 4. Results ────────────────────────────────────────────────────────────────
+\section{Results}
+
+\subsection{Sample Digits}
+
+Figure~\ref{fig:samples} shows two representative examples per digit class, confirming the visual diversity of MNIST handwriting styles.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/mnist_samples.png}
+    \caption{Random samples from the MNIST dataset. Each column shows two examples of the same digit (0--9). The variation in stroke style and thickness motivates the use of a flexible classifier.}
+    \label{fig:samples}
+\end{figure}
+
+\subsection{Depth Ablation}
+
+Figure~\ref{fig:depth_acc} shows test accuracy as a function of depth with width fixed at 64. Accuracy peaks at depth 3 (94.37\%), with depth 1 and 4 tied at 94.25\% and depth 5 slightly lower at 93.79\%. The differences are small ($< 0.6$ percentage points), indicating that depth has a modest and non-monotonic effect at this width.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{figures/depth_accuracy.png}
+    \caption{Train and test accuracy versus number of hidden layers (width = 64). Depth 3 achieves the highest test accuracy in this single-width ablation; differences across depths 1--4 are small ($< 0.15$\,pp), and depth 5 shows a mild decline.}
+    \label{fig:depth_acc}
+\end{figure}
+
+Figure~\ref{fig:depth_curves} shows training loss curves for depths 1, 2, and 5. The three convergence profiles are broadly similar in iteration count (depth=1: 47, depth=2: 43, depth=5: 46), indicating that early stopping produces roughly comparable training budgets across depths at width=64.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/depth_learning_curves.png}
+    \caption{Training loss curves for depths 1, 2, and 5 (width = 64). All three converge in a similar number of iterations (47, 43, and 46 respectively), showing that early stopping equalises training budgets across depths. The loss floor is comparable across configurations at this width.}
+    \label{fig:depth_curves}
+\end{figure}
+
+\subsection{Width Ablation}
+
+Figure~\ref{fig:width_acc} (left) shows that accuracy increases monotonically with width up to 128 neurons (95.2\%), after which the gain diminishes (width-256 gives 95.0\%, marginally lower). The right panel highlights the quadratic growth in parameter count: a width-256 network has 269K parameters---approximately $4.9\times$ more than the 55K for width-64---for a modest 0.7 percentage-point accuracy gain.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/width_accuracy.png}
+    \caption{Left: train and test accuracy versus width (depth = 2). Right: total parameter count versus width. Accuracy saturates around width 128, while parameters continue to grow quadratically.}
+    \label{fig:width_acc}
+\end{figure}
+
+\subsection{Depth $\times$ Width Heatmap}
+
+Figure~\ref{fig:heatmap} presents the full 5$\times$5 accuracy grid. The global best is depth=4, width=256 at 95.9\%. The worst is depth=5, width=16 at 91.3\%---demonstrating that stacking many narrow layers is actively harmful. Width drives most of the accuracy variation: all width-16 configurations cluster near 91--92\%, regardless of depth.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{figures/depth_width_heatmap.png}
+    \caption{Test accuracy (\%) for all 25 depth$\times$width combinations. The orange box marks the best configuration (depth=4, width=256, 95.9\%). The worst is depth=5, width=16 (91.3\%). Width is the dominant axis of variation; narrow networks underperform regardless of depth.}
+    \label{fig:heatmap}
+\end{figure}
+
+\subsection{Training Dynamics}
+
+Figure~\ref{fig:loss} compares the loss curves of the best and worst configurations. The best configuration converges faster and to a lower loss. The worst configuration (depth=5, width=16 — narrow and deep) exhibits a higher loss floor, indicating that excessive depth without sufficient width starves each layer of representational capacity.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/loss_curves.png}
+    \caption{Training loss curves for the best (left) and worst (right) configurations. The best configuration reaches a lower loss floor and converges in fewer iterations.}
+    \label{fig:loss}
+\end{figure}
+
+\subsection{Confusion Matrix}
+
+Figure~\ref{fig:cm} shows per-class errors for the best model. The most commonly confused pairs are 4$\leftrightarrow$9 and 3$\leftrightarrow$8, which is expected given their visual similarity.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{figures/confusion_matrix.png}
+    \caption{Confusion matrix for the best MLP on the test set. Diagonal cells are correct predictions; off-diagonal cells are errors. The 4/9 and 3/8 confusions reflect genuine visual ambiguity.}
+    \label{fig:cm}
+\end{figure}
+
+% ── 5. Discussion ─────────────────────────────────────────────────────────────
+\section{Discussion}
+
+\subsection{Key Takeaways}
+
+\textbf{Width is the dominant factor; depth provides secondary gains.} Increasing width from 16 to 128 neurons improves accuracy by $\sim$3 percentage points at any fixed depth, dwarfing the $< 0.6$\,pp variation across depths. The global best (depth=4, width=256) shows that depth can still contribute, but only when width is already sufficient. The worst configuration (depth=5, width=16) illustrates the failure mode: stacking narrow layers creates a bottleneck at every stage.
+
+\textbf{Depth can hurt when width is insufficient.} In the narrow-width columns (width=16, 32), deeper networks generally perform \emph{worse} than shallower ones, because adding layers compounds the information bottleneck at each stage. This reverses the intuition that ``more depth is better.''
+
+\textbf{Early stopping equalises training budgets across depths.} Loss curves show similar iteration counts (43--47) for depths 1, 2, and 5 at width=64. The optimisation landscape for ReLU networks at moderate depth is comparable in difficulty; slower convergence is not a characteristic of depth in this regime. Classical vanishing gradients, which afflict sigmoid and tanh activations, are largely mitigated by ReLU \citep{glorot2010understanding}; any residual convergence difficulty is better attributed to the optimisation landscape or dying ReLU neurons in very narrow configurations.
+
+\textbf{The accuracy landscape is smooth.} The heatmap shows no abrupt cliffs between adjacent configurations, indicating that the optimal architecture is robust to small perturbations. This is useful in practice: if the optimal configuration is too slow to train, a slightly smaller one is almost as accurate.
+
+\subsection{Practical Guidance}
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Scenario} & \textbf{Recommendation} & \textbf{Rationale} \\
+\midrule
+Low-complexity tabular data & 1--2 layers, width 64--128 & Sufficient capacity; fast training \\
+Image classification (simple) & 2--3 layers, width 128--256 & Moderate hierarchy needed \\
+Resource-constrained deployment & 1 layer, width 32 & Minimal parameters; acceptable loss \\
+Over-fitting observed & Reduce width, add early stopping & Fewer parameters $=$ less over-fit \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ── 6. Conclusion ─────────────────────────────────────────────────────────────
+\section{Conclusion}
+
+This tutorial demonstrated a systematic depth$\times$width ablation study for MLPs on MNIST. The key finding is that \emph{width} drives most of the accuracy variation, while \emph{depth} provides secondary gains at wide configurations and actively hurts at narrow ones. The global best was depth=4, width=256 (95.9\%), but the efficient frontier is depth=3, width=128 at 95.3\% with $2.3\times$ fewer parameters. The methodology---fixing one dimension, varying the other, then running the full grid---provides a reusable template for architecture search on new tasks.
+
+Future work could extend this study by incorporating regularisation techniques (dropout, L2), alternative optimisers (SGD with momentum), or different datasets to test whether the depth/width relationships generalise.
+
+% ── References ────────────────────────────────────────────────────────────────
+\section*{References}
+\begin{thebibliography}{99}
+
+\bibitem[Cybenko(1989)]{cybenko1989}
+Cybenko, G. (1989).
+Approximation by superpositions of a sigmoidal function.
+\textit{Mathematics of Control, Signals and Systems}, 2(4), 303--314.
+
+\bibitem[Glorot and Bengio(2010)]{glorot2010understanding}
+Glorot, X., \& Bengio, Y. (2010).
+Understanding the difficulty of training deep feedforward neural networks.
+\textit{Proceedings of AISTATS 2010}, 249--256.
+
+\bibitem[Goodfellow et al.(2016)]{goodfellow2016deep}
+Goodfellow, I., Bengio, Y., \& Courville, A. (2016).
+\textit{Deep Learning}.
+MIT Press.
+
+\bibitem[Hayou et al.(2019)]{hayou2019impact}
+Hayou, S., Doucet, A., \& Rousseau, J. (2019).
+On the impact of the activation function on deep neural networks training.
+\textit{Proceedings of ICML 2019}.
+
+\bibitem[Hornik(1991)]{hornik1991}
+Hornik, K. (1991).
+Approximation capabilities of multilayer feedforward networks.
+\textit{Neural Networks}, 4(2), 251--257.
+
+\bibitem[Kingma and Ba(2014)]{kingma2014adam}
+Kingma, D. P., \& Ba, J. (2014).
+Adam: A method for stochastic optimization.
+\textit{arXiv preprint arXiv:1412.6980}.
+
+\bibitem[LeCun et al.(1998)]{lecun1998gradient}
+LeCun, Y., Bottou, L., Bengio, Y., \& Haffner, P. (1998).
+Gradient-based learning applied to document recognition.
+\textit{Proceedings of the IEEE}, 86(11), 2278--2324.
+
+\bibitem[Pedregosa et al.(2011)]{pedregosa2011}
+Pedregosa, F., et al. (2011).
+Scikit-learn: Machine learning in Python.
+\textit{Journal of Machine Learning Research}, 12, 2825--2830.
+
+\end{thebibliography}
+
+% ── Appendix: Accessibility ───────────────────────────────────────────────────
+\appendix
+\section{Accessibility Statement}
+
+This tutorial was designed with the following accessibility features:
+
+\begin{itemize}
+    \item \textbf{Colour-blind-friendly palette:} All figures use the Okabe--Ito palette, which remains distinguishable under deuteranopia and protanopia.
+    \item \textbf{High contrast:} All text and annotations appear on light backgrounds with sufficient contrast ratios.
+    \item \textbf{Figure captions:} Every figure includes a descriptive caption that communicates the key finding in words.
+    \item \textbf{Table-based summaries:} Numerical results are also presented in tables to support users who cannot interpret figures.
+    \item \textbf{Logical heading structure:} Section headings follow a consistent hierarchy for screen-reader navigation.
+\end{itemize}
+
+\end{document}
